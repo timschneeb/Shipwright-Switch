@@ -591,8 +591,12 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
             -pthread
         )
 
+        # SDL opens the system controller applet when a pad's style changes (e.g. Joy-Cons
+        # detached from the rails), which crashes on current firmware. See
+        # soh/Enhancements/switch/SuppressControllerApplet.cpp.
         target_link_options(${PROJECT_NAME} PRIVATE
             -pthread
+            -Wl,--wrap=hidLaShowControllerSupportForSystem
         )
     elseif (CMAKE_SYSTEM_NAME STREQUAL "CafeOS")
         target_compile_options(${PROJECT_NAME} PRIVATE
