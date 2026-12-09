@@ -1558,12 +1558,12 @@ extern "C" void InitOTR(int argc, char* argv[]) {
 #ifdef __linux__
     SetAppImageHome();
 #endif
-    OTRGlobals::Instance = new OTRGlobals();
 #ifdef __SWITCH__
     Ship::Switch::Init(Ship::PreInitPhase);
 #elif defined(__WIIU__)
     Ship::WiiU::Init(appShortName);
 #endif
+    OTRGlobals::Instance = new OTRGlobals();
     OTRGlobals::Instance->RunExtract(argc, argv);
 
     OTRGlobals::Instance->Initialize();
