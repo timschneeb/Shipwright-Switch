@@ -1,0 +1,120 @@
+name: offload-switch
+on:
+  push:
+    branches:
+      - offload/switch
+  workflow_dispatch:
+jobs:
+  build-switch:
+    runs-on: ubicloud-premium-4
+    timeout-minutes: 60
+    container:
+      image: devkitpro/devkita64:20260219
+    env:
+      BUILD_DIR: build-switch
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+      CCACHE_COMPILERCHECK: content
+    steps:
+    - name: Git Checkout
+      uses: actions/checkout@v7
+      with:
+        submodules: true
+    - name: Configure ccache
+      uses: hendrikmuhs/ccache-action@v1.2.23
+      with:
+        save: true
+        key: nx-ccache-offload-v4-${{ github.ref }}-${{ github.sha }}
+        restore-keys: |
+          nx-ccache-offload-v4-${{ github.ref }}
+          nx-ccache-offload-v4
+        max-size: "2G"
+    - name: Restore CMake/build cache
+      id: restore-build-cache
+      uses: actions/cache/restore@v5
+      with:
+        key: nx-build-offload-v4-${{ github.ref }}-${{ github.sha }}
+        restore-keys: |
+          nx-build-offload-v4-${{ github.ref }}-
+          nx-build-offload-v4-
+        path: |
+          build-switch
+          soh/properties.h
+          soh/src/boot/build.c
+          soh/assets/custom/shaders
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y python3-pip zstd xz-utils $(cat linux-build-deps/apt.txt)
+        sudo apt-get remove -y cmake
+        sudo dkp-pacman -Syu --noconfirm
+        /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ --version | head -n 1
+        sudo dkp-pacman -R --noconfirm switch-tinyxml2
+        pip install --break-system-packages cryptography
+        wget https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-linux-x86_64.sh -O /tmp/cmake.sh
+        sudo sh /tmp/cmake.sh --prefix=/usr/local/ --exclude-subdir
+        wget https://github.com/ccache/ccache/releases/download/v4.14.1/ccache-4.14.1-linux-x86_64-glibc.tar.xz -O /tmp/ccache.tar.xz
+        tar -xJf /tmp/ccache.tar.xz -C /tmp
+        sudo install -m 0755 /tmp/ccache-4.14.1-linux-x86_64-glibc/ccache /usr/bin/ccache
+        ccache --version | head -n 1
+    - name: Build SoH
+      id: build
+      run: |
+        export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+        cmake -H. -B${{ env.BUILD_DIR }} -GNinja \
+          -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake \
+          -DCMAKE_BUILD_TYPE:STRING=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DENABLE_SCRIPTING=0
+        cmake --build ${{ env.BUILD_DIR }} --target soh_nro --config Release -j4
+        mv ${{ env.BUILD_DIR }}/soh/*.nro soh.nro
+    - name: Verify and collect ELF
+      run: |
+        ELF=$(find "${{ env.BUILD_DIR }}/soh" -maxdepth 1 -name '*.elf' -print -quit)
+        test -n "$ELF"
+        cp "$ELF" soh.elf
+        READELF=/opt/devkitpro/devkitA64/bin/aarch64-none-elf-readelf
+        if [ ! -x "$READELF" ]; then READELF=readelf; fi
+        if ! "$READELF" -S soh.elf | grep -q '\.symtab'; then
+          echo "soh.elf does not contain a symbol table" >&2
+          exit 1
+        fi
+    - name: Upload build
+      uses: actions/upload-artifact@v4
+      with:
+        name: soh-nx
+        path: soh.nro
+        retention-days: 7
+    - name: Upload ELF
+      uses: actions/upload-artifact@v4
+      with:
+        name: debug-symbols
+        path: soh.elf
+        retention-days: 7
+    - name: Archive ccache for artifact
+      if: always()
+      shell: bash
+      run: |
+        if [ -d .ccache ]; then
+          tar -I 'zstd -T0 -3 -q' -cf offload-ccache.tar.zst .ccache
+        fi
+    - name: Upload ccache
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ccache
+        path: offload-ccache.tar.zst
+        retention-days: 7
+        if-no-files-found: ignore
+    - name: Save CMake/build cache
+      if: always() && steps.build.outcome == 'success' && steps.restore-build-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        key: ${{ steps.restore-build-cache.outputs.cache-primary-key }}
+        path: |
+          build-switch
+          soh/properties.h
+          soh/src/boot/build.c
+          soh/assets/custom/shaders
